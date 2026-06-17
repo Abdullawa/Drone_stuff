@@ -153,7 +153,7 @@ void nrf24l01p_tx_init(channel MHz, air_data_rate bps)
     nrf24l01p_rx_set_payload_widths(NRF24L01P_PAYLOAD_LENGTH);
 
     nrf24l01p_set_rf_channel(100);
-    nrf24l01p_set_rf_air_data_rate(_1Mbps);
+    nrf24l01p_set_rf_air_data_rate(_2Mbps);
     nrf24l01p_set_rf_tx_output_power(_0dBm);
 
     nrf24l01p_set_crc_length(2);
@@ -175,14 +175,31 @@ void nrf24l01p_rx_receive(uint8_t* rx_payload)
 
 void nrf24l01p_tx_transmit(uint8_t* tx_payload)
 {
-    ce_low();
-
-    nrf24l01p_flush_tx_fifo();
-    nrf24l01p_write_tx_fifo(tx_payload);
-
-    ce_high();
-    HAL_Delay(1);
-    ce_low();
+    static uint32_t last_time = 0;
+    static uint32_t ce_pulse_start = 0;
+    static uint8_t transmitting = 0;
+    
+    uint32_t current_time = HAL_GetTick();
+    
+    // Start transmit if interval passed and not already transmitting
+    if (!transmitting && current_time - last_time >= 10) {
+        ce_low();
+        nrf24l01p_flush_tx_fifo();
+        nrf24l01p_write_tx_fifo(tx_payload);
+        ce_high();
+        
+        ce_pulse_start = current_time;
+        transmitting = 1;
+        last_time = current_time;
+    }
+    
+    // Finish transmit after 1ms pulse
+    if (transmitting && current_time - ce_pulse_start >= 1) {
+        ce_low();
+        nrf24l01p_clear_tx_ds();
+        nrf24l01p_clear_max_rt();
+        transmitting = 0;
+    }
 }
 
 void nrf24l01p_tx_irq()
@@ -447,13 +464,31 @@ void nrf24l01p_set_rf_air_data_rate(air_data_rate bps)
 
 void nrf24l01p_switch_to_rx(void) {
     ce_low();
-    nrf24l01p_prx_mode();  // Set to RX mode
-    nrf24l01p_rx_set_payload_widths(NRF24L01P_PAYLOAD_LENGTH);
+    nrf24l01p_prx_mode();
     ce_high();
 }
 
 void nrf24l01p_switch_to_tx(void) {
     ce_low();
-    nrf24l01p_ptx_mode();  // Set to TX mode
-    ce_high();
+    nrf24l01p_ptx_mode();
+    // CE stays low — pulse it during transmit
+}
+
+// nrf24l01p.c — add this function
+void nrf24l01p_set_tx_address(void)
+{
+    uint8_t addr[5] = {0xE7, 0xE7, 0xE7, 0xE7, 0xE7};
+
+    cs_low();
+    uint8_t cmd = NRF24L01P_CMD_W_REGISTER | NRF24L01P_REG_TX_ADDR;
+    HAL_SPI_Transmit(NRF24L01P_SPI, &cmd, 1, 100);
+    HAL_SPI_Transmit(NRF24L01P_SPI, addr, 5, 100);
+    cs_high();
+
+    // Pipe 0 must mirror TX address for ACK (even with ACK disabled, set it anyway)
+    cs_low();
+    cmd = NRF24L01P_CMD_W_REGISTER | NRF24L01P_REG_RX_ADDR_P0;
+    HAL_SPI_Transmit(NRF24L01P_SPI, &cmd, 1, 100);
+    HAL_SPI_Transmit(NRF24L01P_SPI, addr, 5, 100);
+    cs_high();
 }

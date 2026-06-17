@@ -28,7 +28,7 @@
 #define NRF24L01P_IRQ_PIN_PORT            GPIOB
 #define NRF24L01P_IRQ_PIN_NUMBER          GPIO_PIN_0
 
-#define NRF24L01P_PAYLOAD_LENGTH          14     // 1 - 32bytes
+#define NRF24L01P_PAYLOAD_LENGTH          28    // 1 - 32bytes
 
 
 /* nRF24L01+ typedefs */
@@ -145,5 +145,7 @@ void nrf24l01p_auto_retransmit_delay(delay us);
 
 void nrf24l01p_switch_to_rx();
 void nrf24l01p_switch_to_tx();
+
+void nrf24l01p_set_tx_address(void);
 
 #endif /* __NRF24L01P_H__ */

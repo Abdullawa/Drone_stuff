@@ -14,8 +14,9 @@ typedef struct {
     float out_max;
 } PID;
 
-void   PID_Init(PID *pid, float kp, float ki, float kd, float out_max);
-float  PID_Update(PID *pid, float setpoint, float measurement, float dt);
-void   flight_control_loop(IMUData imu_data, dataPacket controller, float dt);
+void  PID_Init(PID *pid, float kp, float ki, float kd, float out_max);
+float PID_Update(PID *pid, float setpoint, float measurement, float dt);
+void  flight_control_loop(IMUData imu_data, float pitch_sp, float roll_sp,
+                          float yaw_sp, float throttle, float dt);
 
 #endif

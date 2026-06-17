@@ -17,19 +17,19 @@ struct __attribute__((packed)) dataPacket {
 static uint8_t tx_seq = 0;
 
 int16_t readThrottle(){
-  return ((analogRead(5) - 1570) * 16) / 10;
+  return analogRead(5);
 }
 
 int16_t readYaw(){
-  return ((analogRead(4) - 1646) * 16) / 10;
+  return analogRead(4);
 }
 
 int16_t readPitch(){
-  return ((analogRead(0) - 1534) * 16) / 10;
+  return analogRead(0);
 }
 
 int16_t readRoll(){
-  return ((analogRead(1) - 1594) * 16) / 10;
+  return analogRead(1);
 }
 
 dataPacket packetToSend(int16_t thr, int16_t yw, int16_t pt, int16_t rl, uint8_t killFlag){

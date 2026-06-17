@@ -3,53 +3,42 @@
 #include "tim.h"
 #include <stdio.h>
 
+#define CLAMP(x, min, max) ((x) < (min) ? (min) : ((x) > (max) ? (max) : (x)))
+
 MotorControl motor_mixing(float throttle, float pitch_output, float roll_output, float yaw_output)
 {
     MotorControl output;
 
-    // Basic mixer for X configuration
-    output.motor_front_left  = throttle + pitch_output + roll_output - yaw_output; // FL
-    output.motor_front_right = throttle + pitch_output - roll_output + yaw_output; // FR
-    output.motor_back_left   = throttle - pitch_output + roll_output + yaw_output; // BL
-    output.motor_back_right  = throttle - pitch_output - roll_output - yaw_output; // BR
-    // Proportional rescaling mixer to preserve ratios while keeping outputs in [0, MAX_MIX_OUTPUT]
-    float min_out = output.motor_front_left;
-    if (output.motor_front_right < min_out) min_out = output.motor_front_right;
-    if (output.motor_back_left  < min_out) min_out = output.motor_back_left;
-    if (output.motor_back_right < min_out) min_out = output.motor_back_right;
+    // =========================================================
+    // CORRECT X-CONFIG MIXER FOR YOUR MOTOR DIRECTION SETUP
+    // FL = CW
+    // FR = CCW
+    // BL = CCW
+    // BR = CW
+    // =========================================================
 
-    // If any output is negative, shift all up so the minimum is zero
-    if (min_out < 0.0)
-    {
-        float shift = -min_out;
-        output.motor_front_left  += shift;
-        output.motor_front_right += shift;
-        output.motor_back_left   += shift;
-        output.motor_back_right  += shift;
-    }
+    output.motor_front_left  = throttle + pitch_output + roll_output - yaw_output; // FL (CW)
+    output.motor_front_right = throttle + pitch_output - roll_output + yaw_output; // FR (CCW)
+    output.motor_back_left   = throttle - pitch_output + roll_output + yaw_output; // BL (CCW)
+    output.motor_back_right  = throttle - pitch_output - roll_output - yaw_output; // BR (CW)
 
-    // If any output exceeds MAX_MIX_OUTPUT, scale all down proportionally
-    float max_out = output.motor_front_left;
-    if (output.motor_front_right > max_out) max_out = output.motor_front_right;
-    if (output.motor_back_left  > max_out) max_out = output.motor_back_left;
-    if (output.motor_back_right > max_out) max_out = output.motor_back_right;
+    // =========================================================
+    // ONLY CLAMP (NO SHIFT, NO SCALING)
+    // =========================================================
 
-    if (max_out > MAX_MIX_OUTPUT)
-    {
-        float scale = MAX_MIX_OUTPUT / max_out;
-        output.motor_front_left  *= scale;
-        output.motor_front_right *= scale;
-        output.motor_back_left   *= scale;
-        output.motor_back_right  *= scale;
-    }
+    output.motor_front_left  = CLAMP(output.motor_front_left,  0, MAX_MIX_OUTPUT);
+    output.motor_front_right = CLAMP(output.motor_front_right, 0, MAX_MIX_OUTPUT);
+    output.motor_back_left   = CLAMP(output.motor_back_left,   0, MAX_MIX_OUTPUT);
+    output.motor_back_right  = CLAMP(output.motor_back_right,  0, MAX_MIX_OUTPUT);
 
     return output;
 }
 
-// Wait for stick gesture (throttle low + yaw right held for 2s) while holding motors at idle
+// =============================================================
+// ARMING SEQUENCE (UNCHANGED - OK)
+// =============================================================
 void Motor_Arm(void)
 {
-    // Ensure PWM running and motors at idle
     __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, 1000);
     __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_2, 1000);
     __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_3, 1000);
@@ -58,13 +47,11 @@ void Motor_Arm(void)
     uint32_t gesture_start = 0;
     const uint32_t required_hold_ms = 2000;
 
-    // Wait for arm gesture (or proceed if no RC packets available)
     while (1)
     {
         dataPacket pkt;
         if (RC_GetLatestPacket(&pkt))
         {
-            // thresholds assume controller throttle/yaw range around -2000..2000
             bool throttle_low = (pkt.throttle < -1500);
             bool yaw_right    = (pkt.yaw > 1500);
 
@@ -72,9 +59,7 @@ void Motor_Arm(void)
             {
                 if (gesture_start == 0) gesture_start = HAL_GetTick();
                 if ((HAL_GetTick() - gesture_start) >= required_hold_ms)
-                {
-                    break; // armed
-                }
+                    break;
             }
             else
             {
@@ -86,20 +71,24 @@ void Motor_Arm(void)
     }
 }
 
+// =============================================================
+// PWM CONVERSION (UNCHANGED LOGIC, SAFE)
+// =============================================================
 int16_t pwm_from_output(float output)
 {
-    if (output > MAX_MIX_OUTPUT) output = MAX_MIX_OUTPUT;
-    if (output < 0.0) output = 0.0;
+    output = CLAMP(output, 0.0f, MAX_MIX_OUTPUT);
 
-    float pwm = 1000.0 + (output / MAX_MIX_OUTPUT) * 1000.0;
-    if (pwm > 2000.0) pwm = 2000.0;
-    if (pwm < 1000.0) pwm = 1000.0;
+    float pwm = 1000.0f + (output / MAX_MIX_OUTPUT) * 1000.0f;
+
+    if (pwm > 2000.0f) pwm = 2000.0f;
+    if (pwm < 1000.0f) pwm = 1000.0f;
 
     return (int16_t)round(pwm);
 }
 
-// Apply motor outputs to hardware PWM channels.
-// Currently drives front-left motor on TIM2_CH2 (PA1). Expand when more channels available.
+// =============================================================
+// PWM INIT
+// =============================================================
 void Motor_PWM_Init(void)
 {
     HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_1);
@@ -111,26 +100,31 @@ void Motor_PWM_Init(void)
     __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_2, 1000);
     __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_3, 1000);
     __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_4, 1000);
+
     HAL_Delay(3000);
 }
 
+// =============================================================
+// APPLY OUTPUTS
+// =============================================================
 void motor_apply_outputs(MotorControl *mc)
 {
-    if (mc == NULL) return;
+    if (!mc) return;
 
     int16_t pwm_fl = pwm_from_output(mc->motor_front_left);
     int16_t pwm_fr = pwm_from_output(mc->motor_front_right);
     int16_t pwm_bl = pwm_from_output(mc->motor_back_left);
     int16_t pwm_br = pwm_from_output(mc->motor_back_right);
 
-    __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, (uint32_t)pwm_fl); // PA0 - Front Left
-    __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_2, (uint32_t)pwm_fr); // PA1 - Front Right
-    __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_3, (uint32_t)pwm_bl); // PA2 - Back Left
-    __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_4, (uint32_t)pwm_br); // PA3 - Back Right
+    __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, pwm_fl);
+    __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_2, pwm_fr);
+    __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_3, pwm_bl);
+    __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_4, pwm_br);
 }
 
-
-
+// =============================================================
+// TELEMETRY
+// =============================================================
 void Motor_PrintTelemetry(MotorControl data)
 {
     char msg[128];
@@ -142,10 +136,7 @@ void Motor_PrintTelemetry(MotorControl data)
 
     int len = snprintf(msg, sizeof(msg),
         "PWM FL:%d FR:%d BL:%d BR:%d\r\n",
-        pwm_fl,
-        pwm_fr,
-        pwm_bl,
-        pwm_br);
+        pwm_fl, pwm_fr, pwm_bl, pwm_br);
 
-    //HAL_UART_Transmit(&huart1, (uint8_t*)msg, (uint16_t)len, 100);
+    // HAL_UART_Transmit(&huart1, (uint8_t*)msg, (uint16_t)len, 100);
 }

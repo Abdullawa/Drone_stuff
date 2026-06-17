@@ -13,8 +13,7 @@ static volatile bool overflow_flag = false;
 
 void Receiver_Init(void)
 {
-  // Use nRF channel index 100 to match transmitter
-  nrf24l01p_rx_init(100, _1Mbps);
+    // Radio init handled in main.c — nothing to do here
 }
 
 void Receiver_OnIrq(void)

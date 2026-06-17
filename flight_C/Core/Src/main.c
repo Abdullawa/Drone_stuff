@@ -26,6 +26,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h> 
+#include <string.h>
+
 /* USER CODE END Includes */
 
 /* USER CODE BEGIN PV */
@@ -53,7 +55,7 @@ int main(void)
     SystemClock_Config();
 
     MX_GPIO_Init();
-    MX_DMA_Init();           // ← must be before UART
+    MX_DMA_Init();
     MX_TIM2_Init();
     MX_TIM5_Init();
     MX_USART1_UART_Init();
@@ -62,67 +64,90 @@ int main(void)
     MX_IWDG_Init();
     Motor_PWM_Init();
 
-    //Receiver_Init();
     Telemetry_Init();
     IMU_Init();
-
-    // WHO_AM_I check
-    uint8_t who = 0;
-    HAL_I2C_Mem_Read(&hi2c1, (0x68 << 1), 0x75, 1, &who, 1, 100);
-    char dbg[32];
-    int dlen = snprintf(dbg, sizeof(dbg), "MPU WHO_AM_I: 0x%02X\r\n", who);
-    //HAL_UART_Transmit(&huart1, (uint8_t*)dbg, dlen, 100);
-
     IMU_Calibrate(500);
 
-    // Motor arming sequence - hold idle until stick gesture detected
-    //Motor_Arm();
+    // Radio starts in TX mode — default state
+    nrf24l01p_rx_init(100, _2Mbps);
+    nrf24l01p_set_tx_address();
 
-    // Main loop: compute dt once and pass into IMU and control loop
-    HAL_TIM_Base_Start(&htim5);  // free-running, no IRQ
-    get_dt_seconds();
-    //HAL_UART_Transmit(&huart1, (uint8_t*)"entering while loop\r\n", 20, 100);
 
+    HAL_TIM_Base_Start(&htim5);
+    get_dt_seconds(); // seed timer
+
+    // State
+    static dataPacket controller = {0};
+    uint8_t  rx_buf[NRF24L01P_PAYLOAD_LENGTH];
+    uint32_t last_packet_ms = 0;
 
     while (1)
     {
-
-        // RX RC packets from remote
-        //Receiver_Process();
-
-        // Switch to RX and receive telemetry briefly
-        //nrf24l01p_switch_to_rx();
-        //Telemetry_ReceiveCheck();
-
-        // Switch back to TX for next telemetry send
-        //nrf24l01p_switch_to_tx();
-
         float dt = get_dt_seconds();
+         Watchdog_Refresh();
 
+        // -------------------------------------------------------
+        // 1. Check for incoming RC packet — non-blocking
+        // -------------------------------------------------------
+        uint8_t status = nrf24l01p_get_status();
+        if (status & 0x40)  // RX_DR flag
+        {
+            nrf24l01p_rx_receive(rx_buf);
+
+            // Validate sync and type — sync is at byte 8, type at byte 9
+            if (rx_buf[8] == 0xAA && rx_buf[9] == 0x01)
+            {
+                memcpy(&controller, rx_buf, sizeof(dataPacket));
+                last_packet_ms = HAL_GetTick();
+            }
+              
+        }
+
+        // -------------------------------------------------------
+        // 2. Packet loss timeout — hold level after 1 second
+        // -------------------------------------------------------
+        if (HAL_GetTick() - last_packet_ms > 1000)
+        {
+            controller.pitch    = 0;  // centered
+            controller.roll     = 0;
+            controller.yaw      = 0;
+            controller.throttle = 0;    // cut throttle on loss
+            controller.kill     = 0;
+        }
+
+        // -------------------------------------------------------
+        // 3. Scale RC inputs
+        //    pitch/roll/yaw: 0-1000 centered at 500 -> degrees
+        //    throttle:       0-1000 -> 0 to MAX_MIX_OUTPUT
+        // -------------------------------------------------------
+        float pitch_sp = ((controller.pitch / 1000.0f) * 30.0f) / 4.0f; // 4x reduction for smoother response
+        float roll_sp  = ((controller.roll  / 1000.0f) * 30.0f) / 4.0f;
+        float yaw_sp   = ((controller.yaw   / 1000.0f) * 150.0f) / 4.0f;
+        float throttle = ((controller.throttle / 1000.0f) * MAX_MIX_OUTPUT) / 1.75f;
+
+        // -------------------------------------------------------
+        // 4. IMU
+        // -------------------------------------------------------
         IMUData imu = IMU_GetAngles(dt);
 
-        dataPacket controller;
-        controller.pitch = 0.0;
-        controller.roll  = 0.0;
-        controller.yaw   = 0.0;
-        controller.throttle = 550.0;
-        controller.kill = 0;
-
-        flight_control_loop(imu, controller, dt);
-
-        /*if (!RC_IsKillActive())
+        // -------------------------------------------------------
+        // 5. Flight loop or kill
+        // -------------------------------------------------------
+        if (!controller.kill)
         {
-            flight_control_loop(imu, controller, dt);
+            flight_control_loop(imu, pitch_sp, roll_sp, yaw_sp, throttle, dt);
         }
         else
         {
-            // Kill switch active — zero all motors
             __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, 1000);
             __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_2, 1000);
             __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_3, 1000);
             __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_4, 1000);
-        }*/
-    }
+        }
+      }
+    
+
+
 }
 
 /**
